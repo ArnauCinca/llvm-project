@@ -114,3 +114,11 @@ defm : ListField<"nvvm-reflect-add", "StringRef",
   MetaVarName<"name=<int>">;
 defm : BoolField<"nvvm-reflect-enable", "true",
   "NVVM reflection, enabled by default">;
+
+// NVPTXAsmPrinter.cpp
+// Allow users to disable NVPTX kernel directives
+let Kind = KIND_FLAG_OR_EQ in
+defm : OptionalValueField<"nvptx-disable-directives", "StringRef",
+  "Suppress selected PTX control directives; a bare flag suppresses all">,
+  BareValue<"StringRef(\"all\")">,
+  MetaVarName<"directive,...">;

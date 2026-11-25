@@ -39,6 +39,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/ADT/iterator_range.h"
 #include "llvm/Analysis/ConstantFolding.h"
@@ -105,6 +106,8 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <bitset>
+#include <optional>
 
 using namespace llvm;
 
@@ -120,6 +123,78 @@ using namespace llvm;
 // (subclass of MCStreamer).
 
 namespace {
+
+enum class PTXDirective {
+  ReqNTID,
+  MaxNTID,
+  MinNCTAPerSM,
+  MaxNReg,
+  ExplicitCluster,
+  ReqNCTAPerCluster,
+  BlocksAreClusters,
+  MaxClusterRank,
+  NoReturn,
+  ABIPreserve,
+  ABIPreserveControl,
+  Pragma,
+  Count
+};
+
+using PTXDirectiveSet =
+    std::bitset<static_cast<unsigned>(PTXDirective::Count)>;
+
+static PTXDirectiveSet
+parseDisabledPTXDirectives(std::optional<StringRef> Value) {
+  PTXDirectiveSet Disabled;
+
+  if (!Value)
+    return Disabled;
+
+  SmallVector<StringRef, 8> Names;
+  Value->split(Names, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/true);
+
+  for (StringRef Spelling : Names) {
+    StringRef Name = Spelling.trim();
+    if (Name.empty())
+      reportFatalUsageError(
+          "-nvptx-disable-directives: empty directive name");
+
+    // The TableGen BareValue supplies "all" for a bare flag.
+    if (Name == "all") {
+      Disabled.set();
+      // Still validate subsequent elements
+      continue;
+    }
+
+    // Accept both "maxntid" and ".maxntid".
+    Name.consume_front(".");
+
+    PTXDirective D =
+        StringSwitch<PTXDirective>(Name)
+            .Case("reqntid", PTXDirective::ReqNTID)
+            .Case("maxntid", PTXDirective::MaxNTID)
+            .Case("minnctapersm", PTXDirective::MinCTASm)
+            .Case("maxnreg", PTXDirective::MaxNReg)
+            .Case("explicitcluster", PTXDirective::ExplicitCluster)
+            .Case("reqnctapercluster", PTXDirective::ReqNCTAPerCluster)
+            .Case("blocksareclusters", PTXDirective::BlocksAreClusters)
+            .Case("maxclusterrank", PTXDirective::MaxClusterRank)
+            .Case("noreturn", PTXDirective::NoReturn)
+            .Case("abi_preserve", PTXDirective::ABIPreserve)
+            .Case("abi_preserve_control", PTXDirective::ABIPreserveControl)
+            .Case("pragma", PTXDirective::Pragma)
+            .Default(PTXDirective::Count);
+
+    if (D == PTXDirective::Count)
+      reportFatalUsageError(
+          Twine("-nvptx-disable-directives: unknown directive '") +
+          Spelling.trim() + "'");
+
+    Disabled.set(static_cast<unsigned>(D));
+  }
+
+  return Disabled;
+}
 
 class NVPTXAsmPrinter : public AsmPrinter {
 
@@ -165,6 +240,12 @@ class NVPTXAsmPrinter : public AsmPrinter {
     unsigned curpos;
     const NVPTXAsmPrinter &AP;
     const bool EmitGeneric;
+
+    PTXDirectiveSet DisabledDirectives;
+
+    bool shouldEmitDirective(PTXDirective D) const {
+      return !DisabledDirectives.test(static_cast<unsigned>(D));
+    }
 
   public:
     AggBuffer(unsigned Size, const NVPTXAsmPrinter &AP)
@@ -793,7 +874,8 @@ bool NVPTXAsmPrinter::isLoopHeaderOfNoUnroll(
 
 void NVPTXAsmPrinter::emitBasicBlockStart(const MachineBasicBlock &MBB) {
   AsmPrinter::emitBasicBlockStart(MBB);
-  if (isLoopHeaderOfNoUnroll(MBB))
+  if (houldEmitDirective(PTXDirective::Pragma) &&
+      isLoopHeaderOfNoUnroll(MBB))
     getTargetStreamer()->emitPragmaDirective("nounroll");
 }
 
@@ -889,19 +971,19 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
   // the reqntid directive, and set the unspecified ones to 1.
   // If none of Reqntid* is specified, don't output reqntid directive.
   const auto ReqNTID = getReqNTID(F);
-  if (!ReqNTID.empty())
+  if (!ReqNTID.empty() && shouldEmitDirective(PTXDirective::ReqNTID))
     O << formatv(".reqntid {0:$[, ]}\n",
                  make_range(ReqNTID.begin(), ReqNTID.end()));
 
   const auto MaxNTID = getMaxNTID(F);
-  if (!MaxNTID.empty())
+  if (!MaxNTID.empty() && shouldEmitDirective(PTXDirective::MaxNTID))
     O << formatv(".maxntid {0:$[, ]}\n",
                  make_range(MaxNTID.begin(), MaxNTID.end()));
 
-  if (const auto Mincta = getMinCTASm(F))
+  if (const auto Mincta = getMinCTASm(F) && shouldEmitDirective(PTXDirective::MinCTASm))
     O << ".minnctapersm " << *Mincta << "\n";
 
-  if (const auto Maxnreg = getMaxNReg(F))
+  if (const auto Maxnreg = getMaxNReg(F) && shouldEmitDirective(PTXDirective::MaxNReg))
     O << ".maxnreg " << *Maxnreg << "\n";
 
   // .maxclusterrank directive requires SM_90 or higher, make sure that we
@@ -915,7 +997,7 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
 
     if (!ClusterDim.empty()) {
 
-      if (!BlocksAreClusters)
+      if (!BlocksAreClusters && shouldEmitDirective(PTXDirective::ExplicitCluster))
         O << ".explicitcluster\n";
 
       if (ClusterDim[0] != 0) {
@@ -923,8 +1005,9 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
                "cluster_dim_x != 0 implies cluster_dim_y and cluster_dim_z "
                "should be non-zero as well");
 
-        O << formatv(".reqnctapercluster {0:$[, ]}\n",
-                     make_range(ClusterDim.begin(), ClusterDim.end()));
+	if (shouldEmitDirective(PTXDirective::ReqNCTAPerCluster))
+          O << formatv(".reqnctapercluster {0:$[, ]}\n",
+                       make_range(ClusterDim.begin(), ClusterDim.end()));
       } else {
         assert(llvm::all_of(ClusterDim, equal_to(0)) &&
                "cluster_dim_x == 0 implies cluster_dim_y and cluster_dim_z "
@@ -932,7 +1015,7 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
       }
     }
 
-    if (BlocksAreClusters) {
+    if (BlocksAreClusters && shouldEmitDirective(PTXDirective::BlocksAreClusters)) {
       LLVMContext &Ctx = F.getContext();
       if (ReqNTID.empty() || ClusterDim.empty())
         Ctx.diagnose(DiagnosticInfoUnsupported(
@@ -942,11 +1025,17 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
         Ctx.diagnose(DiagnosticInfoUnsupported(
             F, "blocksareclusters requires PTX version >= 9.0",
             F.getSubprogram()));
+      else if (!shouldEmitDirective(PTXDirective::ReqNTID) ||
+               !shouldEmitDirective(PTXDirective::ReqNCTAPerCluster))
+        Ctx.diagnose(DiagnosticInfoUnsupported(
+            F, "cannot emit .blocksareclusters when .reqntid or "
+            ".reqnctapercluster is disabled",
+            F.getSubprogram()));
       else
         O << ".blocksareclusters\n";
     }
 
-    if (const auto Maxclusterrank = getMaxClusterRank(F))
+    if (const auto Maxclusterrank = getMaxClusterRank(F) && shouldEmitDirective(PTXDirective::MaxClusterRank))
       O << ".maxclusterrank " << *Maxclusterrank << "\n";
   }
 }
@@ -1156,6 +1245,9 @@ bool NVPTXAsmPrinter::doInitialization(Module &M) {
   if (M.alias_size() &&
       (!STI.hasFeature(NVPTX::PTX63) || !STI.hasFeature(NVPTX::SM30)))
     report_fatal_error(".alias requires PTX version >= 6.3 and sm_30");
+
+  DisabledDirectives =
+    parseDisabledPTXDirectives(NTM.getCLOpts().disable_directives);
 
   // We need to call the parent's one explicitly.
   bool Result = AsmPrinter::doInitialization(M);
@@ -1468,7 +1560,8 @@ void NVPTXAsmPrinter::printFunctionDirectives(const T &V,
       *static_cast<const NVPTXTargetMachine &>(TM).getSubtargetImpl();
 
   if (STI.hasNoReturn() && V.doesNotReturn() &&
-      V.getFunctionType()->getReturnType()->isVoidTy())
+      V.getFunctionType()->getReturnType()->isVoidTy() &&
+      shouldEmitDirective(PTXDirective::NoReturn))
     O << ".noreturn\n";
 
   // Don't emit abi_preserve directives on targets where they are
@@ -1477,9 +1570,9 @@ void NVPTXAsmPrinter::printFunctionDirectives(const T &V,
     return;
 
   const ABIPreserveInfo ABI = getABIPreserve(V.getAttributes());
-  if (ABI.Preserve)
+  if (ABI.Preserve && shouldEmitDirective(PTXDirective::ABIPreserve))
     O << ".abi_preserve " << *ABI.Preserve << "\n";
-  if (ABI.PreserveControl)
+  if (ABI.PreserveControl && shouldEmitDirective(PTXDirective::ABIPreserveControl))
     O << ".abi_preserve_control " << *ABI.PreserveControl << "\n";
 }
 
