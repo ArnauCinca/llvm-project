@@ -132,6 +132,29 @@ call, which has no callee to consult, states the contract. A call site is never
 given the contract of its callee: the attributes are looked up on the call site
 only.
 
+### Disabling launch bounds and PTX directives
+
+* `-nvptx-disable-directives=<directive,...>` suppresses selected directives
+  during PTX emission, preserving LLVM's assumptions and optimizations.
+* `-nvptx-disable-launch-bounds=<attribute,...>` removes selected NVVM function
+  attributes before optimization, disabling their dependent optimizations and
+  corresponding PTX directives.
+
+The launch-bound option accepts `reqntid`, `maxntid`, `cluster_dim`, and
+`maxclusterrank`, optionally prefixed with `nvvm.`. For both options, a bare flag
+or `=all` selects all supported names; an explicit empty value (`=`) is an error.
+With Clang, use `-mllvm`, e.g. `-mllvm -nvptx-disable-launch-bounds=reqntid`.
+
+Launch-bound removal runs in default optimization, LTO, and codegen pipelines.
+Enable it before the first optimization stage, including LTO pre-link; it
+cannot undo previous optimizations. Custom `opt -passes=...` pipelines must
+explicitly add `nvptx-disable-launch-bounds` before `nvvm-intr-range` and other
+optimizations.
+
+Removing bounds does not ensure correctness for arbitrary launch dimensions.
+Removing `cluster_dim` can change runtime defaults. Removing `reqntid` or
+`cluster_dim` from functions with `nvvm.blocksareclusters` is rejected.
+
 (address-spaces)=
 
 ### Address Spaces

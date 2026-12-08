@@ -145,6 +145,12 @@ void NVPTXCodeGenPassBuilder::addStraightLineScalarOptimizationPasses(
 void NVPTXCodeGenPassBuilder::addIRPasses(PassManagerWrapper &PMW) {
   const NVPTXSubtarget &ST = *getTM().getSubtargetImpl();
 
+  // Direct codegen need not have run the default IR optimization pipeline.
+  if (CLOpts.disable_launch_bounds) {
+    flushFPMsToMPM(PMW);
+    addModulePass(NVPTXDisableLaunchBoundsPass(), PMW);
+  }
+
   // NVVMReflectPass is added in the pipeline-start extension point, so
   // hopefully running it here does nothing. But since we need it for
   // correctness when lowering to NVPTX, run it here too, in case whoever built
@@ -181,6 +187,9 @@ void NVPTXCodeGenPassBuilder::addIRPasses(PassManagerWrapper &PMW) {
   addFunctionPass(AtomicExpandPass(TM), PMW);
   flushFPMsToMPM(PMW);
   addModulePass(NVPTXCtorDtorLoweringPass(), PMW);
+  // The generated init/fini kernels introduce their own launch bounds.
+  if (CLOpts.disable_launch_bounds)
+    addModulePass(NVPTXDisableLaunchBoundsPass(), PMW);
 
   // === LSR and other generic IR passes ===
   Base::addIRPasses(PMW);
@@ -281,6 +290,10 @@ void NVPTXTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
 
   PB.registerPipelineStartEPCallback(
       [this](ModulePassManager &PM, OptimizationLevel Level) {
+        // Strip bounds before NVVMIntrRangePass derives range attributes.
+        if (CLOpts.disable_launch_bounds)
+          PM.addPass(NVPTXDisableLaunchBoundsPass());
+
         // Before anything relies on alias analysis.
         PM.addPass(NVPTXCanonicalizeDynamicSharedPass());
 
@@ -299,7 +312,9 @@ void NVPTXTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
       });
 
   // Linking can bring in further declarations of the dynamic shared memory.
-  auto CanonicalizeAfterLink = [](ModulePassManager &PM, OptimizationLevel) {
+  auto CanonicalizeAfterLink = [this](ModulePassManager &PM, OptimizationLevel) {
+    if (CLOpts.disable_launch_bounds)
+      PM.addPass(NVPTXDisableLaunchBoundsPass());
     PM.addPass(NVPTXCanonicalizeDynamicSharedPass());
   };
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(CanonicalizeAfterLink);

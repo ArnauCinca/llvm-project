@@ -98,16 +98,16 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/Utils/UnrollLoop.h"
 #include <algorithm>
+#include <bitset>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
-#include <bitset>
-#include <optional>
 
 using namespace llvm;
 
@@ -140,11 +140,9 @@ enum class PTXDirective {
   Count
 };
 
-using PTXDirectiveSet =
-    std::bitset<static_cast<unsigned>(PTXDirective::Count)>;
+using PTXDirectiveSet = std::bitset<static_cast<unsigned>(PTXDirective::Count)>;
 
-static PTXDirectiveSet
-parseDisabledPTXDirectives(std::optional<StringRef> Value) {
+static PTXDirectiveSet parseDisabledPTXDirectives(std::optional<StringRef> Value) {
   PTXDirectiveSet Disabled;
 
   if (!Value)
@@ -156,13 +154,12 @@ parseDisabledPTXDirectives(std::optional<StringRef> Value) {
   for (StringRef Spelling : Names) {
     StringRef Name = Spelling.trim();
     if (Name.empty())
-      reportFatalUsageError(
-          "-nvptx-disable-directives: empty directive name");
+      reportFatalUsageError("-nvptx-disable-directives: empty directive name");
 
     // The TableGen BareValue supplies "all" for a bare flag.
     if (Name == "all") {
       Disabled.set();
-      // Still validate subsequent elements
+      // Still validate subsequent elements.
       continue;
     }
 
@@ -173,7 +170,7 @@ parseDisabledPTXDirectives(std::optional<StringRef> Value) {
         StringSwitch<PTXDirective>(Name)
             .Case("reqntid", PTXDirective::ReqNTID)
             .Case("maxntid", PTXDirective::MaxNTID)
-            .Case("minnctapersm", PTXDirective::MinCTASm)
+            .Case("minnctapersm", PTXDirective::MinNCTAPerSM)
             .Case("maxnreg", PTXDirective::MaxNReg)
             .Case("explicitcluster", PTXDirective::ExplicitCluster)
             .Case("reqnctapercluster", PTXDirective::ReqNCTAPerCluster)
@@ -241,12 +238,6 @@ class NVPTXAsmPrinter : public AsmPrinter {
     const NVPTXAsmPrinter &AP;
     const bool EmitGeneric;
 
-    PTXDirectiveSet DisabledDirectives;
-
-    bool shouldEmitDirective(PTXDirective D) const {
-      return !DisabledDirectives.test(static_cast<unsigned>(D));
-    }
-
   public:
     AggBuffer(unsigned Size, const NVPTXAsmPrinter &AP)
         : Size(Size), buffer(Size), curpos(0), AP(AP),
@@ -298,6 +289,12 @@ public:
 
 private:
   const Function *F;
+
+  PTXDirectiveSet DisabledDirectives;
+
+  bool shouldEmitDirective(PTXDirective D) const {
+    return !DisabledDirectives.test(static_cast<unsigned>(D));
+  }
 
   NVPTXTargetStreamer *getTargetStreamer() const;
 
@@ -874,7 +871,7 @@ bool NVPTXAsmPrinter::isLoopHeaderOfNoUnroll(
 
 void NVPTXAsmPrinter::emitBasicBlockStart(const MachineBasicBlock &MBB) {
   AsmPrinter::emitBasicBlockStart(MBB);
-  if (houldEmitDirective(PTXDirective::Pragma) &&
+  if (shouldEmitDirective(PTXDirective::Pragma) &&
       isLoopHeaderOfNoUnroll(MBB))
     getTargetStreamer()->emitPragmaDirective("nounroll");
 }
@@ -980,10 +977,12 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
     O << formatv(".maxntid {0:$[, ]}\n",
                  make_range(MaxNTID.begin(), MaxNTID.end()));
 
-  if (const auto Mincta = getMinCTASm(F) && shouldEmitDirective(PTXDirective::MinCTASm))
+  if (const auto Mincta = getMinCTASm(F);
+      Mincta && shouldEmitDirective(PTXDirective::MinNCTAPerSM))
     O << ".minnctapersm " << *Mincta << "\n";
 
-  if (const auto Maxnreg = getMaxNReg(F) && shouldEmitDirective(PTXDirective::MaxNReg))
+  if (const auto Maxnreg = getMaxNReg(F);
+      Maxnreg && shouldEmitDirective(PTXDirective::MaxNReg))
     O << ".maxnreg " << *Maxnreg << "\n";
 
   // .maxclusterrank directive requires SM_90 or higher, make sure that we
@@ -997,7 +996,8 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
 
     if (!ClusterDim.empty()) {
 
-      if (!BlocksAreClusters && shouldEmitDirective(PTXDirective::ExplicitCluster))
+      if (!BlocksAreClusters &&
+          shouldEmitDirective(PTXDirective::ExplicitCluster))
         O << ".explicitcluster\n";
 
       if (ClusterDim[0] != 0) {
@@ -1005,7 +1005,7 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
                "cluster_dim_x != 0 implies cluster_dim_y and cluster_dim_z "
                "should be non-zero as well");
 
-	if (shouldEmitDirective(PTXDirective::ReqNCTAPerCluster))
+        if (shouldEmitDirective(PTXDirective::ReqNCTAPerCluster))
           O << formatv(".reqnctapercluster {0:$[, ]}\n",
                        make_range(ClusterDim.begin(), ClusterDim.end()));
       } else {
@@ -1015,7 +1015,8 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
       }
     }
 
-    if (BlocksAreClusters && shouldEmitDirective(PTXDirective::BlocksAreClusters)) {
+    if (BlocksAreClusters &&
+        shouldEmitDirective(PTXDirective::BlocksAreClusters)) {
       LLVMContext &Ctx = F.getContext();
       if (ReqNTID.empty() || ClusterDim.empty())
         Ctx.diagnose(DiagnosticInfoUnsupported(
@@ -1035,7 +1036,8 @@ void NVPTXAsmPrinter::emitKernelFunctionDirectives(const Function &F,
         O << ".blocksareclusters\n";
     }
 
-    if (const auto Maxclusterrank = getMaxClusterRank(F) && shouldEmitDirective(PTXDirective::MaxClusterRank))
+    if (const auto Maxclusterrank = getMaxClusterRank(F);
+        Maxclusterrank && shouldEmitDirective(PTXDirective::MaxClusterRank))
       O << ".maxclusterrank " << *Maxclusterrank << "\n";
   }
 }

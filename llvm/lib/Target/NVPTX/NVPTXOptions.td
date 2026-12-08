@@ -115,8 +115,16 @@ defm : ListField<"nvvm-reflect-add", "StringRef",
 defm : BoolField<"nvvm-reflect-enable", "true",
   "NVVM reflection, enabled by default">;
 
+// NVPTXDisableLaunchBounds.cpp
+let Kind = KIND_FLAG_OR_EQ in
+defm : OptionalValueField<"nvptx-disable-launch-bounds", "StringRef",
+  "Remove selected NVVM launch-bound attributes before optimization "
+  "(reqntid,maxntid,cluster_dim,maxclusterrank); a bare flag removes all">,
+  BareValue<"StringRef(\"all\")">,
+  MetaVarName<"attribute,...">;
+
 // NVPTXAsmPrinter.cpp
-// Allow users to disable NVPTX kernel directives
+// Suppress emission without changing LLVM's optimization assumptions.
 let Kind = KIND_FLAG_OR_EQ in
 defm : OptionalValueField<"nvptx-disable-directives", "StringRef",
   "Suppress selected PTX control directives; a bare flag suppresses all">,

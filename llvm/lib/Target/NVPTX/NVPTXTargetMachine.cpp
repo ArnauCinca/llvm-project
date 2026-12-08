@@ -61,6 +61,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeNVPTXTarget() {
   initializeNVPTXLowerAllocaLegacyPassPass(PR);
   initializeNVPTXLowerUnreachableLegacyPassPass(PR);
   initializeNVPTXCtorDtorLoweringLegacyPass(PR);
+  initializeNVPTXDisableLaunchBoundsLegacyPassPass(PR);
   initializeNVPTXLowerAggrCopiesLegacyPassPass(PR);
   initializeNVPTXProxyRegErasureLegacyPassPass(PR);
   initializeNVPTXForwardParamsLegacyPassPass(PR);
@@ -215,6 +216,9 @@ void NVPTXPassConfig::addStraightLineScalarOptimizationPasses() {
 }
 
 void NVPTXPassConfig::addIRPasses() {
+  if (CLOpts.disable_launch_bounds)
+    addPass(createNVPTXDisableLaunchBoundsLegacyPass());
+
   // We need some functionality of the PrologEpilogCodeInserter pass, so we
   // emulate that behavior in the NVPTXPrologEpilog pass (see
   // NVPTXPrologEpilogPass.cpp).
@@ -261,6 +265,9 @@ void NVPTXPassConfig::addIRPasses() {
 
   addPass(createAtomicExpandLegacyPass());
   addPass(createNVPTXCtorDtorLoweringLegacyPass());
+  // The generated init/fini kernels introduce their own launch bounds.
+  if (CLOpts.disable_launch_bounds)
+    addPass(createNVPTXDisableLaunchBoundsLegacyPass());
 
   // === LSR and other generic IR passes ===
   TargetPassConfig::addIRPasses();

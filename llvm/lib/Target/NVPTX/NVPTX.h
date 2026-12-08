@@ -48,6 +48,7 @@ ModulePass *createNVPTXAssignValidGlobalNamesLegacyPass();
 ModulePass *createNVPTXCanonicalizeDynamicSharedLegacyPass();
 ModulePass *createGenericToNVVMLegacyPass();
 ModulePass *createNVPTXCtorDtorLoweringLegacyPass();
+ModulePass *createNVPTXDisableLaunchBoundsLegacyPass();
 FunctionPass *createNVPTXAtomicLowerLegacyPass();
 FunctionPass *createNVVMIntrRangePass();
 ModulePass *createNVVMReflectPass(unsigned int SmVersion);
@@ -77,6 +78,7 @@ void initializeNVPTXAssignValidGlobalNamesLegacyPassPass(PassRegistry &);
 void initializeNVPTXAtomicLowerLegacyPassPass(PassRegistry &);
 void initializeNVPTXCanonicalizeDynamicSharedLegacyPassPass(PassRegistry &);
 void initializeNVPTXCtorDtorLoweringLegacyPass(PassRegistry &);
+void initializeNVPTXDisableLaunchBoundsLegacyPassPass(PassRegistry &);
 void initializeNVPTXLowerAggrCopiesLegacyPassPass(PassRegistry &);
 void initializeNVPTXLowerAllocaLegacyPassPass(PassRegistry &);
 void initializeNVPTXLowerUnreachableLegacyPassPass(PassRegistry &);
@@ -114,6 +116,12 @@ public:
 
 class NVPTXCtorDtorLoweringPass
     : public RequiredPassInfoMixin<NVPTXCtorDtorLoweringPass> {
+public:
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM);
+};
+
+class NVPTXDisableLaunchBoundsPass
+    : public RequiredPassInfoMixin<NVPTXDisableLaunchBoundsPass> {
 public:
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM);
 };

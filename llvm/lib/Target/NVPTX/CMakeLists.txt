@@ -24,6 +24,7 @@ set(NVPTXCodeGen_sources
   NVPTXCanonicalizeDynamicShared.cpp
   NVPTXCodeGenPassBuilder.cpp
   NVPTXCtorDtorLowering.cpp
+  NVPTXDisableLaunchBounds.cpp
   NVPTXDwarfDebug.cpp
   NVPTXForwardParams.cpp
   NVPTXFrameLowering.cpp
